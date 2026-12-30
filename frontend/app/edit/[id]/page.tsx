@@ -21,10 +21,10 @@ function EditForm() {
   const router = useRouter();
   const { id } = useParams<{ id: string }>();
   const { user } = useAccount();
-  const { getPost, updatePost } = useContent();
+  const { getPost, updatePost, loaded } = useContent();
   const post = getPost(Number(id));
 
-  if (!user) return null;
+  if (!user || !loaded) return null;
   if (!post || !post.userCreated || post.creatorHandle !== user.handle) {
     return (
       <div className="mt-10 rounded-3xl border border-[#D7D6CA] p-8">
@@ -41,8 +41,7 @@ function EditForm() {
       creatorName={user.name}
       submitLabel="Save changes"
       onSubmit={(input) => {
-        updatePost(post.id, input);
-        router.push("/dashboard");
+        updatePost(post.id, input).then(() => router.push("/dashboard"), (e) => window.alert(e.message));
       }}
     />
   );

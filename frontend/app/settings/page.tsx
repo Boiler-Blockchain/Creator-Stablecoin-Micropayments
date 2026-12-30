@@ -3,7 +3,6 @@
 import Link from "next/link";
 import { useEffect, useState, type FormEvent } from "react";
 import { useAccount } from "@/lib/account";
-import { useContent } from "@/lib/content";
 import { readImage } from "@/lib/images";
 import Avatar from "@/components/Avatar";
 import { Field, PageShell, inputClass, primaryButton } from "@/components/ui";
@@ -27,7 +26,6 @@ export default function SettingsPage() {
 
 function ProfileForm() {
   const { user, updateProfile } = useAccount();
-  const { renameCreator } = useContent();
   const [name, setName] = useState(user?.name ?? "");
   const [bio, setBio] = useState(user?.bio ?? "");
   const [socialLink, setSocialLink] = useState(user?.socialLink ?? "");
@@ -54,16 +52,19 @@ function ProfileForm() {
     }
   }
 
-  function handleSubmit(e: FormEvent) {
+  async function handleSubmit(e: FormEvent) {
     e.preventDefault();
     setError("");
     if (!name.trim()) return setError("Enter your name.");
     if (isCreator && socialLink.trim() && !/^https?:\/\/\S+\.\S+/.test(socialLink.trim())) {
       return setError("The social link should start with https://");
     }
-    updateProfile({ name, bio, avatar, socialLink });
-    if (isCreator && user) renameCreator(user.handle, name.trim());
-    setSaved(true);
+    try {
+      await updateProfile({ name, bio, avatar, socialLink });
+      setSaved(true);
+    } catch (e) {
+      setError(e instanceof Error ? e.message : "Couldn't save.");
+    }
   }
 
   return (

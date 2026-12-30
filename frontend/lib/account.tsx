@@ -1,248 +1,120 @@
 "use client";
 
-import {
-  createContext,
-  useCallback,
-  useContext,
-  useEffect,
-  useState,
-  type ReactNode,
-} from "react";
+import { createContext, useCallback, useContext, useEffect, useState, type ReactNode } from "react";
 import type { Account, Role } from "./types";
+import { supabase } from "./supabase";
+import { uploadImage } from "./upload";
 
-/*
- * AccountProvider: sign up, log in, log out, email and creator verification.
- *
- * MOCKED for now so the frontend works without a backend:
- *   - accounts are saved in this browser (localStorage)
- *   - passwords are stored as a SHA-256 hash, never as plain text
- *   - the email "code" is shown on screen instead of being emailed
- *   - creator verification is approved with a demo button
- *
- * TODO(backend): replace signUp / logIn / logOut / verifyEmail / approveCreator
- * with Supabase Auth (email + password, email verification) and a real
- * creator review step. The pages only use the functions below.
- */
+type SignUpInput = { name: string; email: string; password: string; role: Role; handle?: string; socialLink?: string };
+type Patch = Pick<Account, "name"> & Partial<Pick<Account, "bio" | "avatar" | "socialLink">>;
 
-type StoredAccount = Account & { passwordHash: string };
-
-type SignUpInput = {
-  name: string;
-  email: string;
-  password: string;
-  role: Role;
-  handle?: string;
-  socialLink?: string;
-};
-
-type AccountContextValue = {
+type Ctx = {
   user: Account | null;
-  ready: boolean; // false until saved data has loaded
+  ready: boolean;
   viewAsBuyer: boolean;
-  setViewAsBuyer: (value: boolean) => void;
-  signUp: (input: SignUpInput) => Promise<Account>;
+  setViewAsBuyer: (v: boolean) => void;
+  signUp: (input: SignUpInput) => Promise<void>;
   logIn: (email: string, password: string) => Promise<Account>;
   logOut: () => void;
-  sendEmailCode: () => string;
-  verifyEmail: (code: string) => boolean;
-  approveCreator: () => void;
   findCreator: (handle: string) => Account | null;
-  updateProfile: (patch: Pick<Account, "name"> & Partial<Pick<Account, "bio" | "avatar" | "socialLink">>) => void;
+  updateProfile: (patch: Patch) => Promise<void>;
 };
 
-const AccountContext = createContext<AccountContextValue | null>(null);
-
-const STORAGE_KEY = "creator-support-accounts-v1";
-
-async function hashPassword(password: string) {
-  const bytes = new TextEncoder().encode(password);
-  const digest = await crypto.subtle.digest("SHA-256", bytes);
-  return Array.from(new Uint8Array(digest))
-    .map((b) => b.toString(16).padStart(2, "0"))
-    .join("");
-}
+const AccountContext = createContext<Ctx | null>(null);
 
 export function makeHandle(name: string) {
-  return name
-    .toLowerCase()
-    .replace(/[^a-z0-9]+/g, "")
-    .slice(0, 24);
+  return name.toLowerCase().replace(/[^a-z0-9]+/g, "").slice(0, 20);
 }
 
-function publicAccount(a: StoredAccount): Account {
-  // eslint-disable-next-line @typescript-eslint/no-unused-vars
-  const { passwordHash, ...rest } = a;
-  return rest;
+function toAccount(p: any, email = ""): Account {
+  return {
+    id: p.id, email,
+    name: p.display_name ?? "", handle: p.username ?? "",
+    role: p.is_creator ? "creator" : "buyer",
+    socialLink: p.social_link ?? undefined, bio: p.bio ?? undefined, avatar: p.avatar_url ?? undefined,
+    verified: p.is_verified_creator, emailVerified: true, createdAt: p.created_at,
+  };
 }
 
 export function AccountProvider({ children }: { children: ReactNode }) {
-  const [accounts, setAccounts] = useState<StoredAccount[]>([]);
-  const [sessionId, setSessionId] = useState<string | null>(null);
-  const [viewAsBuyer, setViewAsBuyer] = useState(false);
-  const [emailCode, setEmailCode] = useState<string | null>(null);
+  const [user, setUser] = useState<Account | null>(null);
+  const [creators, setCreators] = useState<Account[]>([]);
   const [ready, setReady] = useState(false);
+  const [viewAsBuyer, setViewAsBuyer] = useState(false);
 
-  useEffect(() => {
-    try {
-      const saved = localStorage.getItem(STORAGE_KEY);
-      if (saved) {
-        const data = JSON.parse(saved);
-        setAccounts(data.accounts ?? []);
-        setSessionId(data.sessionId ?? null);
-        setViewAsBuyer(Boolean(data.viewAsBuyer));
-      }
-    } catch {
-      // storage blocked or corrupted: start fresh
+  const refresh = useCallback(async () => {
+    const { data } = await supabase.auth.getSession();
+    const u = data.session?.user;
+    const { data: rows } = await supabase.from("profiles").select("*").eq("is_creator", true);
+    setCreators((rows ?? []).map((p) => toAccount(p)));
+    let me: Account | null = null;
+    if (u) {
+      const { data: p } = await supabase.from("profiles").select("*").eq("id", u.id).single();
+      if (p) me = toAccount(p, u.email);
     }
+    setUser(me);
     setReady(true);
+    return me;
   }, []);
 
   useEffect(() => {
-    if (!ready) return;
-    try {
-      localStorage.setItem(
-        STORAGE_KEY,
-        JSON.stringify({ accounts, sessionId, viewAsBuyer })
-      );
-    } catch {
-      // ignore
+    refresh();
+    // setTimeout: Supabase can deadlock if queried directly inside this callback.
+    const { data } = supabase.auth.onAuthStateChange(() => { setTimeout(refresh, 0); });
+    return () => data.subscription.unsubscribe();
+  }, [refresh]);
+
+  const signUp = useCallback(async ({ name, email, password, role, handle, socialLink }: SignUpInput) => {
+    const h = makeHandle(handle || name);
+    if (role === "creator") {
+      if (h.length < 3) throw new Error("Pick a username with at least 3 letters or numbers.");
+      const { data } = await supabase.from("profiles").select("id").eq("username", h).maybeSingle();
+      if (data) throw new Error("That username is taken. Try another one.");
     }
-  }, [accounts, sessionId, viewAsBuyer, ready]);
+    const { data, error } = await supabase.auth.signUp({
+      email: email.trim(), password,
+      options: { data: { name: name.trim(), role, handle: h, social_link: socialLink?.trim() || null } },
+    });
+    if (error) throw error;
+    if (!data.session) throw new Error("Check your email to confirm your account, then log in.");
+    await refresh();
+  }, [refresh]);
 
-  const current = accounts.find((a) => a.id === sessionId) ?? null;
-  const user = current ? publicAccount(current) : null;
-
-  const updateCurrent = useCallback(
-    (patch: Partial<StoredAccount>) => {
-      setAccounts((prev) =>
-        prev.map((a) => (a.id === sessionId ? { ...a, ...patch } : a))
-      );
-    },
-    [sessionId]
-  );
-
-  const signUp = useCallback(
-    async (input: SignUpInput) => {
-      const email = input.email.trim().toLowerCase();
-      if (accounts.some((a) => a.email === email)) {
-        throw new Error("An account with this email already exists. Try logging in.");
-      }
-      const handle = makeHandle(input.handle || input.name);
-      if (input.role === "creator") {
-        if (!handle) throw new Error("Pick a username with letters or numbers.");
-        if (accounts.some((a) => a.handle === handle)) {
-          throw new Error("That username is taken. Try another one.");
-        }
-      }
-      const account: StoredAccount = {
-        id: crypto.randomUUID(),
-        name: input.name.trim(),
-        email,
-        handle,
-        role: input.role,
-        socialLink: input.socialLink?.trim() || undefined,
-        verified: false,
-        emailVerified: false,
-        createdAt: new Date().toISOString(),
-        passwordHash: await hashPassword(input.password),
-      };
-      setAccounts((prev) => [...prev, account]);
-      setSessionId(account.id);
-      setViewAsBuyer(false);
-      return publicAccount(account);
-    },
-    [accounts]
-  );
-
-  const logIn = useCallback(
-    async (email: string, password: string) => {
-      const found = accounts.find((a) => a.email === email.trim().toLowerCase());
-      if (!found || found.passwordHash !== (await hashPassword(password))) {
-        throw new Error("Email or password is incorrect.");
-      }
-      setSessionId(found.id);
-      setViewAsBuyer(false);
-      return publicAccount(found);
-    },
-    [accounts]
-  );
-
-  const logOut = useCallback(() => {
-    setSessionId(null);
+  const logIn = useCallback(async (email: string, password: string) => {
+    const { error } = await supabase.auth.signInWithPassword({ email: email.trim(), password });
+    if (error) throw error;
+    const me = await refresh();
+    if (!me) throw new Error("Your profile is missing.");
     setViewAsBuyer(false);
-  }, []);
+    return me;
+  }, [refresh]);
 
-  // TODO(backend): send this code by email instead of returning it.
-  const sendEmailCode = useCallback(() => {
-    const code = String(Math.floor(100000 + Math.random() * 900000));
-    setEmailCode(code);
-    return code;
-  }, []);
+  const logOut = useCallback(() => { setViewAsBuyer(false); supabase.auth.signOut(); }, []);
 
-  const verifyEmail = useCallback(
-    (code: string) => {
-      if (!emailCode || code.trim() !== emailCode) return false;
-      updateCurrent({ emailVerified: true });
-      setEmailCode(null);
-      return true;
-    },
-    [emailCode, updateCurrent]
-  );
+  const findCreator = useCallback((h: string) => creators.find((c) => c.handle === h) ?? null, [creators]);
 
-  // TODO(backend): a real review of the creator's social account.
-  const approveCreator = useCallback(() => {
-    updateCurrent({ verified: true });
-  }, [updateCurrent]);
-
-  // TODO(backend): save to a Supabase "profiles" table.
-  const updateProfile = useCallback(
-    (patch: Pick<Account, "name"> & Partial<Pick<Account, "bio" | "avatar" | "socialLink">>) => {
-      updateCurrent({
-        name: patch.name.trim(),
-        bio: patch.bio?.trim() || undefined,
-        avatar: patch.avatar || undefined,
-        socialLink: patch.socialLink?.trim() || undefined,
-      });
-    },
-    [updateCurrent]
-  );
-
-  const findCreator = useCallback(
-    (handle: string) => {
-      const found = accounts.find((a) => a.role === "creator" && a.handle === handle);
-      return found ? publicAccount(found) : null;
-    },
-    [accounts]
-  );
+  const updateProfile = useCallback(async (patch: Patch) => {
+    if (!user) return;
+    const avatar = patch.avatar ? await uploadImage(patch.avatar, user.id) : null;
+    const { error } = await supabase.from("profiles").update({
+      display_name: patch.name.trim(), bio: patch.bio?.trim() || null,
+      social_link: patch.socialLink?.trim() || null, avatar_url: avatar,
+    }).eq("id", user.id);
+    if (error) throw error;
+    await refresh();
+    window.dispatchEvent(new Event("data-changed"));
+  }, [user, refresh]);
 
   return (
-    <AccountContext.Provider
-      value={{
-        user,
-        ready,
-        viewAsBuyer: user?.role === "creator" ? viewAsBuyer : false,
-        setViewAsBuyer,
-        signUp,
-        logIn,
-        logOut,
-        sendEmailCode,
-        verifyEmail,
-        approveCreator,
-        findCreator,
-        updateProfile,
-      }}
-    >
+    <AccountContext.Provider value={{ user, ready, viewAsBuyer: user?.role === "creator" && viewAsBuyer, setViewAsBuyer, signUp, logIn, logOut, findCreator, updateProfile }}>
       {children}
     </AccountContext.Provider>
   );
 }
 
-// True when the signed-in creator made this post (and isn't viewing as a buyer).
-export function useIsMine(item: { userCreated?: boolean; creatorHandle: string } | null) {
+export function useIsMine(item: { creatorHandle: string } | null) {
   const { user, viewAsBuyer } = useAccount();
-  return Boolean(
-    item && user && !viewAsBuyer && user.role === "creator" && item.userCreated && item.creatorHandle === user.handle
-  );
+  return Boolean(item && user && !viewAsBuyer && user.role === "creator" && item.creatorHandle === user.handle);
 }
 
 export function useAccount() {

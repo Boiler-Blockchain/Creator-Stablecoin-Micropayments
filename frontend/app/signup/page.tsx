@@ -11,7 +11,7 @@ import { Field, PageShell, inputClass, primaryButton } from "@/components/ui";
 // Sign up for buyers and creators (planning doc: Log in / Sign Up).
 export default function SignUpPage() {
   const router = useRouter();
-  const { user, signUp, sendEmailCode, verifyEmail } = useAccount();
+  const { user, signUp } = useAccount();
   const { address, connecting, connect } = useWallet();
   const [role, setRole] = useState<Role>("buyer");
   const [name, setName] = useState("");
@@ -22,10 +22,7 @@ export default function SignUpPage() {
   const [socialLink, setSocialLink] = useState("");
   const [error, setError] = useState("");
   const [busy, setBusy] = useState(false);
-  const [step, setStep] = useState<"form" | "verify" | "wallet">("form");
-  const [demoCode, setDemoCode] = useState("");
-  const [code, setCode] = useState("");
-  const [codeError, setCodeError] = useState("");
+  const [step, setStep] = useState<"form" | "wallet">("form");
 
   const suggestedHandle = makeHandle(handle || name);
 
@@ -42,19 +39,12 @@ export default function SignUpPage() {
     setBusy(true);
     try {
       await signUp({ name, email, password, role, handle: suggestedHandle, socialLink });
-      setDemoCode(sendEmailCode());
-      setStep("verify");
+      setStep("wallet");
     } catch (e) {
       setError(e instanceof Error ? e.message : "Something went wrong.");
     } finally {
       setBusy(false);
     }
-  }
-
-  function handleVerify(e: FormEvent) {
-    e.preventDefault();
-    if (!verifyEmail(code)) return setCodeError("That code doesn't match. Check it and try again.");
-    setStep("wallet");
   }
 
   function finish() {
@@ -80,7 +70,7 @@ export default function SignUpPage() {
               {connecting ? "Connecting…" : "Connect wallet"}
             </button>
           )}
-          <p className="mt-3 text-xs text-[#858576]">Demo mode: this creates a test wallet with 25 test USDC.</p>
+          <p className="mt-3 text-xs text-[#858576]">Uses MetaMask with test USDC on Base Sepolia.</p>
         </div>
         <div className="mt-6 flex flex-wrap items-center gap-4">
           <button onClick={finish} className={primaryButton} disabled={!address}>
@@ -90,30 +80,6 @@ export default function SignUpPage() {
             <button onClick={finish} className="text-sm underline underline-offset-4">Skip for now</button>
           )}
         </div>
-      </PageShell>
-    );
-  }
-
-  if (step === "verify") {
-    return (
-      <PageShell eyebrow="Almost done" title="Check your email" narrow>
-        <p className="mt-4 text-sm leading-6 text-[#45483C]">
-          We sent a 6-digit code to <strong>{email.trim().toLowerCase()}</strong>. Enter it below to verify your email.
-        </p>
-        <p className="mt-3 rounded-2xl bg-[#E4E1D5] px-4 py-3 text-sm">
-          Demo mode: no email is sent yet. Your code is <strong className="font-mono">{demoCode}</strong>
-        </p>
-        <form onSubmit={handleVerify} className="mt-8 space-y-5">
-          <Field label="Verification code" error={codeError}>
-            <input className={`${inputClass} font-mono tracking-[0.3em]`} inputMode="numeric" maxLength={6} value={code} onChange={(e) => setCode(e.target.value.replace(/\D/g, ""))} placeholder="000000" />
-          </Field>
-          <div className="flex flex-wrap items-center gap-4">
-            <button type="submit" className={primaryButton}>Verify email</button>
-            <button type="button" onClick={() => setDemoCode(sendEmailCode())} className="text-sm underline underline-offset-4">
-              Send a new code
-            </button>
-          </div>
-        </form>
       </PageShell>
     );
   }

@@ -22,9 +22,9 @@ export default function DashboardPage() {
 
 function Dashboard() {
   const router = useRouter();
-  const { user, approveCreator, setViewAsBuyer } = useAccount();
+  const { user, setViewAsBuyer } = useAccount();
   const { posts, deletePost, storageFull } = useContent();
-  const { purchases } = useWallet();
+  const { received: purchases } = useWallet();
   if (!user) return null;
 
   const myPosts = posts.filter((p) => p.userCreated && p.creatorHandle === user.handle);
@@ -66,7 +66,6 @@ function Dashboard() {
               We&apos;ll check {user.socialLink ? <span className="break-all">{user.socialLink}</span> : "your social link"} to make sure you&apos;re a real creator. You can publish once you&apos;re verified.
             </p>
           </div>
-          <button onClick={approveCreator} className={`${accentButton} shrink-0`}>Approve me (demo)</button>
         </div>
       )}
 

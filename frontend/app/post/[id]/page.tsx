@@ -18,7 +18,7 @@ import Avatar from "@/components/Avatar";
  */
 export default function PostPage() {
   const { id } = useParams<{ id: string }>();
-  const { getPost } = useContent();
+  const { getPost, loaded } = useContent();
   const { ready, findCreator } = useAccount();
   const { owns, saveFree } = useWallet();
   const [buying, setBuying] = useState(false);
@@ -27,7 +27,7 @@ export default function PostPage() {
   const post = getPost(Number(id));
   const mine = useIsMine(post ?? null);
 
-  if (!ready) return <main className="min-h-screen bg-[#F2F0E7]" />;
+  if (!ready || !loaded) return <main className="min-h-screen bg-[#F2F0E7]" />;
 
   if (!post) {
     return (
